@@ -1,0 +1,20 @@
+# Only what the image needs is sent to the build context.
+**/node_modules
+**/npm-debug.log*
+.git
+.github
+.gitignore
+.gitattributes
+.editorconfig
+.vscode
+.idea
+coverage
+test
+*.md
+.env
+.env.*
+Dockerfile
+.dockerignore
+compose*.yaml
+eslint.config.js
+.nvmrc
