@@ -23,6 +23,21 @@ describe('postgres repository', { skip: !url && 'TEST_DATABASE_URL not set' }, (
     await repo?.close();
   });
 
+  it('connects with the password supplied separately (secret-file path)', async () => {
+    const parsed = new URL(url);
+    const password = decodeURIComponent(parsed.password);
+    parsed.password = '';
+    const separate = createPostgresRepository(
+      { url: parsed.toString(), password, poolMax: 1, ssl: false },
+      logger,
+    );
+    try {
+      await separate.ping();
+    } finally {
+      await separate.close();
+    }
+  });
+
   it('creates, reads, updates, lists and deletes tasks', async () => {
     const task = await repo.create({ title: 'integration' });
     assert.equal(task.completed, false);

@@ -14,9 +14,18 @@ function toTask(row) {
   };
 }
 
-export function createPostgresRepository({ url, poolMax, ssl }, logger) {
+// Inserts a password (read from a secret file) into the connection URL, percent-encoded so
+// any character is safe. pg decodes it with decodeURIComponent.
+export function buildConnectionString(url, password) {
+  if (password === undefined) return url;
+  const parsed = new URL(url);
+  parsed.password = encodeURIComponent(password);
+  return parsed.toString();
+}
+
+export function createPostgresRepository({ url, password, poolMax, ssl }, logger) {
   const pool = new pg.Pool({
-    connectionString: url,
+    connectionString: buildConnectionString(url, password),
     max: poolMax,
     ssl: ssl ? { rejectUnauthorized: true } : undefined,
     idleTimeoutMillis: 30_000,

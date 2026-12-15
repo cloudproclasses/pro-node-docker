@@ -6,11 +6,42 @@ A production-ready, containerized Node.js REST API: a small **Tasks** service bu
 
 ### With Docker Compose (app + PostgreSQL)
 
+First create the database password as a secret file. It is git-ignored and never baked into the image.
+
 ```bash
-cp .env.example .env          # then set POSTGRES_PASSWORD
+# Linux / macOS
+mkdir -p secrets && openssl rand -base64 24 > secrets/db_password.txt && chmod 644 secrets/db_password.txt
+```
+
+```powershell
+# Windows PowerShell
+New-Item -ItemType Directory -Force secrets | Out-Null; $b = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b) | Set-Content -NoNewline secrets/db_password.txt
+```
+
+Then start the stack:
+
+```bash
 docker compose up --build -d
 curl http://localhost:3000/readyz
 ```
+
+`.env` is optional and holds only non-secret settings (see `.env.example`).
+
+### How the password is handled
+
+Compose mounts `secrets/db_password.txt` into both containers at `/run/secrets/db_password`:
+
+- **Postgres** reads it through `POSTGRES_PASSWORD_FILE`, a convention supported by the official image.
+- **The app** reads it through `DATABASE_PASSWORD_FILE` and adds it to the connection settings in memory. `DATABASE_URL` itself contains no password.
+
+The password therefore never appears in environment variables, `docker inspect`, `docker compose config` or the image. Compare:
+
+```bash
+docker inspect pro-node-docker-app-1 --format '{{json .Config.Env}}'   # no password
+docker compose exec app cat /run/secrets/db_password                    # only inside the container
+```
+
+Compose without Swarm bind-mounts the file with its host permissions. On Linux it must be readable by the container users (uid 1000 for the app, uid 70 for Postgres), hence `chmod 644`. Docker Desktop on Windows and macOS needs no change. In production, use your platform's secret store (Kubernetes Secrets, AWS Secrets Manager, Azure Key Vault, …) mounted as a file in the same way.
 
 ### Locally with Node 26
 
@@ -55,7 +86,8 @@ All configuration comes from environment variables and is validated at startup; 
 | `NODE_ENV`              | `development` | `development`, `test` or `production`                    |
 | `HOST` / `PORT`         | `0.0.0.0` / `3000` |                                                     |
 | `LOG_LEVEL`             | `info`        | pino level                                               |
-| `DATABASE_URL`          | _unset_       | PostgreSQL URL; unset means in-memory storage            |
+| `DATABASE_URL`          | _unset_       | PostgreSQL URL, ideally without a password; unset means in-memory storage |
+| `DATABASE_PASSWORD_FILE`| _unset_       | File containing the DB password (e.g. `/run/secrets/db_password`); overrides any password in the URL |
 | `DB_POOL_MAX`           | `10`          |                                                          |
 | `DB_SSL`                | `false`       | `true` verifies the server certificate                   |
 | `MIGRATE_ON_START`      | `true`        | Runs SQL migrations under an advisory lock               |
@@ -83,7 +115,7 @@ Run migrations on their own with `npm run migrate`, for example as a release ste
 - Read-only root filesystem with a tmpfs `/tmp`, all Linux capabilities dropped, `no-new-privileges`.
 - CPU and memory limits, log rotation, restart policy.
 - Database not published to the host; app waits for a healthy database.
-- Secrets come from `.env`, which is git-ignored, and are required at startup.
+- The database password is a file-based Docker secret mounted at `/run/secrets`, never an environment variable. It is git-ignored and excluded from the build context.
 
 **Application**
 - Graceful shutdown on SIGTERM/SIGINT: readiness flips to 503, in-flight requests drain, the DB pool closes, with a hard deadline.

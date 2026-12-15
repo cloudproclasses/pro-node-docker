@@ -1,6 +1,10 @@
 # Production-like local stack: app + PostgreSQL.
-#   cp .env.example .env   # then set POSTGRES_PASSWORD
-#   docker compose up --build -d
+#   1. Create the DB password secret (see README): secrets/db_password.txt
+#   2. Optional: cp .env.example .env
+#   3. docker compose up --build -d
+#
+# The password is mounted as a file at /run/secrets/db_password, never passed as an
+# environment variable, so it does not appear in `docker inspect` or the process env.
 name: pro-node-docker
 
 services:
@@ -15,8 +19,11 @@ services:
       NODE_ENV: production
       PORT: 3000
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      DATABASE_URL: postgres://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-app}
+      DATABASE_URL: postgres://${POSTGRES_USER:-app}@db:5432/${POSTGRES_DB:-app}
+      DATABASE_PASSWORD_FILE: /run/secrets/db_password
       MIGRATE_ON_START: "true"
+    secrets:
+      - db_password
     depends_on:
       db:
         condition: service_healthy
@@ -43,8 +50,11 @@ services:
     image: postgres:18-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-app}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      # The official postgres image reads any *_FILE variable from the named file.
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
       POSTGRES_DB: ${POSTGRES_DB:-app}
+    secrets:
+      - db_password
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -63,3 +73,9 @@ services:
 
 volumes:
   pgdata:
+
+secrets:
+  db_password:
+    # Git-ignored and excluded from the build context. Must be readable by the container
+    # users (uid 1000 for the app, uid 70 for postgres); see README.
+    file: ./secrets/db_password.txt

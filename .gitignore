@@ -6,6 +6,9 @@ node_modules/
 .env.*
 !.env.example
 
+# Secret files (e.g. secrets/db_password.txt)
+secrets/
+
 # Logs
 logs/
 *.log

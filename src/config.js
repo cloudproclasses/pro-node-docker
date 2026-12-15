@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 const schema = z.object({
@@ -20,7 +21,11 @@ const schema = z.object({
   REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
 
+  // Connection URL without the password, e.g. postgres://app@db:5432/app.
   DATABASE_URL: z.string().min(1).optional(),
+  // Path to a file holding the password (e.g. a Docker/Kubernetes secret at /run/secrets/...).
+  // Takes precedence over any password embedded in DATABASE_URL.
+  DATABASE_PASSWORD_FILE: z.string().min(1).optional(),
   DB_POOL_MAX: z.coerce.number().int().positive().default(10),
   DB_SSL: z.stringbool().default(false),
   MIGRATE_ON_START: z.stringbool().default(true),
@@ -34,12 +39,29 @@ function parseTrustProxy(value) {
   return value;
 }
 
+function readSecretFile(name, path) {
+  let content;
+  try {
+    content = readFileSync(path, 'utf8');
+  } catch (err) {
+    throw new Error(`Cannot read ${name} at ${path}: ${err.code ?? err.message}`, { cause: err });
+  }
+  // Strip trailing newlines only, matching how the official postgres image reads *_FILE secrets.
+  const secret = content.replace(/[\r\n]+$/, '');
+  if (!secret) throw new Error(`${name} at ${path} is empty`);
+  return secret;
+}
+
 export function loadConfig(env = process.env) {
   const result = schema.safeParse(env);
   if (!result.success) {
     throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
   }
   const e = result.data;
+
+  const dbPassword = e.DATABASE_PASSWORD_FILE
+    ? readSecretFile('DATABASE_PASSWORD_FILE', e.DATABASE_PASSWORD_FILE)
+    : undefined;
 
   return Object.freeze({
     env: e.NODE_ENV,
@@ -55,6 +77,7 @@ export function loadConfig(env = process.env) {
     shutdownTimeoutMs: e.SHUTDOWN_TIMEOUT_MS,
     database: Object.freeze({
       url: e.DATABASE_URL,
+      password: dbPassword,
       poolMax: e.DB_POOL_MAX,
       ssl: e.DB_SSL,
       migrateOnStart: e.MIGRATE_ON_START,
