@@ -49,7 +49,7 @@ jobs:
       DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/pro-node-docker' }}
       APP_URL: ${{ vars.APP_URL }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: deploy
 
