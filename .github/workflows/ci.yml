@@ -100,7 +100,8 @@ jobs:
           docker logs smoke
 
       - name: Scan image for vulnerabilities
-        uses: aquasecurity/trivy-action@0.28.0
+        # Pinned to the commit: this action's tags were recreated in 2026, so a tag is not a stable reference.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: pro-node-docker:ci
           severity: CRITICAL,HIGH
