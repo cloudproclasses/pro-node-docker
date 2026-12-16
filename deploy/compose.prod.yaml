@@ -1,0 +1,94 @@
+# Production stack on the deploy server: app (prebuilt image from GHCR) + PostgreSQL.
+#
+# The CD pipeline copies this file and deploy.sh to DEPLOY_PATH on the server and runs
+# deploy.sh, which sets APP_IMAGE to the exact image tag built by CI. Do not edit this
+# copy on the server: it is overwritten on every deploy. Put settings in DEPLOY_PATH/.env
+# (see production.env.example) and the DB password in DEPLOY_PATH/secrets/db_password.txt.
+name: pro-node-docker
+
+services:
+  app:
+    image: ${APP_IMAGE:?APP_IMAGE must be set, run deploy.sh instead of docker compose directly}
+    ports:
+      # Set APP_BIND_ADDRESS=127.0.0.1 when a reverse proxy (nginx, Caddy, Traefik) on the
+      # same host terminates TLS, so the app is not reachable from outside directly.
+      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      DATABASE_URL: postgres://${POSTGRES_USER:-app}@db:5432/${POSTGRES_DB:-app}
+      DATABASE_PASSWORD_FILE: /run/secrets/db_password
+      MIGRATE_ON_START: "true"
+    secrets:
+      - db_password
+    depends_on:
+      db:
+        condition: service_healthy
+    # Same probe as the image's HEALTHCHECK, but polled every 2s while starting so
+    # `docker compose up --wait` returns quickly (start_interval needs Docker Engine 25+).
+    healthcheck:
+      test: ["CMD", "node", "src/healthcheck.js"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+    secrets:
+      - db_password
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Not published to the host: only the app can reach it on the compose network.
+
+volumes:
+  # Survives deploys and `docker compose down`; removed only by `down -v`.
+  pgdata:
+
+secrets:
+  db_password:
+    # Created once on the server (see README "Deployment"). Must be readable by uid 1000
+    # (app) and uid 70 (postgres).
+    file: ./secrets/db_password.txt

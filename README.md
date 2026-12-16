@@ -128,7 +128,79 @@ Run migrations on their own with `npm run migrate`, for example as a release ste
 
 **Delivery**
 - GitHub Actions: lint, unit tests, PostgreSQL integration tests, `npm audit`, image build, container smoke test (non-root and clean-shutdown checks), Trivy vulnerability scan, and a push to GHCR on `main`.
+- Continuous deployment over SSH to your own server after every green push to `main`, with health and readiness checks, automatic rollback, and one-click manual redeploys or rollbacks (see [Deployment](#deployment)).
 - Dependabot for npm, Docker and GitHub Actions.
+
+## Deployment
+
+Every push to `main` that passes CI is deployed to the production server:
+
+```
+push to main → lint & tests → image build, smoke test, Trivy scan → push ghcr.io/…:sha-xxxxxxx
+             → Deploy (production environment): SSH to server → deploy/deploy.sh
+                 pull image → docker compose up --wait → /readyz check → keep, or roll back
+```
+
+- The server runs `deploy/compose.prod.yaml` (app + PostgreSQL) with the exact `sha-xxxxxxx` image CI tested. Nothing is built on the server.
+- If the new release fails its health or readiness check, `deploy.sh` restarts the previous release and the workflow fails.
+- The registry login uses the job's short-lived `GITHUB_TOKEN` and is removed after each deploy. No GitHub credential stays on the server.
+- Only one deploy runs at a time, and a newer push never cancels a deploy in progress.
+- **Rollback or redeploy:** go to Actions › Deploy › Run workflow and enter an older tag such as `sha-1a2b3c4`. Tags are listed under the repository's Packages.
+
+### 1. Prepare the server (once)
+
+You need a Linux server with Docker Engine 25+ and the Compose plugin, reachable over SSH.
+
+```sh
+# As root or with sudo on the server
+adduser --disabled-password --gecos "" deploy
+usermod -aG docker deploy              # lets the deploy user run docker
+mkdir -p /opt/pro-node-docker/secrets
+chown -R deploy:deploy /opt/pro-node-docker
+
+# As the deploy user: database password (readable by the app uid 1000 and postgres uid 70)
+cd /opt/pro-node-docker
+openssl rand -base64 32 | tr -d '\n' > secrets/db_password.txt
+chmod 644 secrets/db_password.txt && chmod 755 secrets
+```
+
+Optionally copy `deploy/production.env.example` to `/opt/pro-node-docker/.env` and adjust the port, DB name or proxy settings. Open the app port (default `3000`) in the firewall, or put a TLS reverse proxy in front and set `APP_BIND_ADDRESS=127.0.0.1`.
+
+> Membership in the `docker` group is root-equivalent on that server. Use a server dedicated to this app.
+
+### 2. Create a deploy SSH key
+
+On your own machine:
+
+```sh
+ssh-keygen -t ed25519 -N "" -C "github-deploy" -f deploy_key
+# Authorize the public key for the deploy user on the server:
+ssh-copy-id -i deploy_key.pub deploy@YOUR_SERVER_IP
+# Pin the server's host key (this is the DEPLOY_KNOWN_HOSTS value):
+ssh-keyscan -p 22 YOUR_SERVER_IP
+```
+
+Check the `ssh-keyscan` output against the server's real fingerprint (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server). Delete `deploy_key` from your machine after storing it in GitHub.
+
+### 3. Fill in the placeholders in GitHub
+
+Under **Settings › Environments › production**:
+
+| Kind     | Name                 | Placeholder value                     | What to put                                              |
+| -------- | -------------------- | ------------------------------------- | -------------------------------------------------------- |
+| Variable | `DEPLOY_HOST`        | `CHANGE_ME_SERVER_IP_OR_HOSTNAME`     | Server IP or DNS name                                    |
+| Variable | `DEPLOY_USER`        | `CHANGE_ME_SSH_USER`                  | SSH user, e.g. `deploy`                                  |
+| Variable | `DEPLOY_PORT`        | `22`                                  | SSH port                                                 |
+| Variable | `DEPLOY_PATH`        | `/opt/pro-node-docker`                | Absolute app directory on the server                     |
+| Variable | `APP_URL`            | *(unset)*                             | Optional, e.g. `https://api.example.com`; checked after deploy |
+| Secret   | `DEPLOY_SSH_KEY`     | `CHANGE_ME`                           | Full contents of the private `deploy_key` file           |
+| Secret   | `DEPLOY_KNOWN_HOSTS` | `CHANGE_ME`                           | Output of `ssh-keyscan` above                            |
+
+Optionally add **Required reviewers** to the environment so each deploy waits for a manual approval.
+
+Then under **Settings › Secrets and variables › Actions › Variables**, set the repository variable **`DEPLOY_ENABLED`** to `true`. Until it is `true`, CI still builds and publishes images but skips the deploy job.
+
+Test it with Actions › Deploy › Run workflow (tag `latest`), or push to `main`.
 
 ## Project layout
 
@@ -144,6 +216,7 @@ src/
   repositories/       PostgreSQL and in-memory storage
   db/                 migration runner and CLI
 migrations/           SQL migrations
+deploy/               production compose file, server deploy script, server .env example
 test/                 node:test suites (Postgres tests need TEST_DATABASE_URL)
 ```
 

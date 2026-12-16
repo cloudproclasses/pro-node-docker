@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded PR runs only: cancelling a main run could stop a deploy halfway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -51,8 +52,14 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      image_tag: ${{ steps.tag.outputs.image_tag }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Release tag
+        id: tag
+        run: echo "image_tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -61,7 +68,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=sha
+            type=raw,value=${{ steps.tag.outputs.image_tag }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build image
@@ -120,3 +127,15 @@ jobs:
             VERSION=${{ github.sha }}
             REVISION=${{ github.sha }}
           cache-from: type=gha
+
+  deploy:
+    name: Deploy
+    needs: docker
+    # Turn on with the repository variable DEPLOY_ENABLED=true once the server is set up.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      image_tag: ${{ needs.docker.outputs.image_tag }}

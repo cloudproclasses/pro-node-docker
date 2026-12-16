@@ -1,0 +1,117 @@
+name: Deploy
+
+# Deploys an image from GHCR to the production server over SSH.
+#  - Automatically: called by ci.yml after a push to main has passed tests, the scan and
+#    the image push (only when the repository variable DEPLOY_ENABLED is "true").
+#  - Manually: Actions > Deploy > Run workflow, e.g. with an older sha-xxxxxxx tag to roll back.
+#
+# Server details come from the "production" environment (Settings > Environments):
+#   variables: DEPLOY_HOST, DEPLOY_USER, DEPLOY_PORT, DEPLOY_PATH, APP_URL (optional)
+#   secrets:   DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS
+# See README "Deployment".
+
+on:
+  workflow_call:
+    inputs:
+      image_tag:
+        description: Image tag to deploy
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag to deploy (sha-xxxxxxx from a CI run, or latest)
+        required: true
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    # One deploy at a time, and never cancel one halfway through.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:${{ inputs.image_tag }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/pro-node-docker' }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: deploy
+
+      - name: Check server settings
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          missing=()
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            value=${!name}
+            if [[ -z $value || $value == *CHANGE_ME* ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Fill in the production environment settings: ${missing[*]} (see README \"Deployment\")"
+            exit 1
+          fi
+          if [[ $DEPLOY_PATH != /* ]]; then
+            echo "::error::DEPLOY_PATH must be an absolute path, got: $DEPLOY_PATH"
+            exit 1
+          fi
+
+      - name: Set up SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pinned host keys: the connection fails rather than trusting an unknown server.
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host prod
+            HostName $DEPLOY_HOST
+            User $DEPLOY_USER
+            Port $DEPLOY_PORT
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+            ServerAliveInterval 15
+          EOF
+
+      - name: Upload deployment files
+        run: |
+          ssh prod "mkdir -p '$DEPLOY_PATH/secrets' && chmod 700 '$DEPLOY_PATH/secrets'"
+          scp -q deploy/compose.prod.yaml deploy/deploy.sh "prod:$DEPLOY_PATH/"
+
+      - name: Deploy ${{ inputs.image_tag }}
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The short-lived job token goes over stdin, so it never appears in a process list.
+          printf '%s\n' "$REGISTRY_TOKEN" |
+            ssh prod "bash '$DEPLOY_PATH/deploy.sh' '$IMAGE' '$GITHUB_ACTOR'"
+
+      - name: Check public endpoint
+        if: env.APP_URL != ''
+        run: curl -fsS --retry 10 --retry-delay 3 --retry-all-errors --max-time 10 "${APP_URL%/}/readyz"
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
