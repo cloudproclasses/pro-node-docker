@@ -149,20 +149,21 @@ push to main → lint & tests → image build, smoke test, Trivy scan → push g
 
 ### 1. Prepare the server (once)
 
-You need a Linux server with Docker Engine 25+ and the Compose plugin, reachable over SSH.
+You need a Linux server, such as an AWS EC2 instance, with Docker Engine 25+ and the Compose plugin, reachable over SSH. Log in with your usual key (on EC2, your `.pem` key pair as `ubuntu` or `ec2-user`) and run:
 
 ```sh
-# As root or with sudo on the server
-adduser --disabled-password --gecos "" deploy
-usermod -aG docker deploy              # lets the deploy user run docker
-mkdir -p /opt/pro-node-docker/secrets
-chown -R deploy:deploy /opt/pro-node-docker
+sudo useradd -m -s /bin/bash deploy
+sudo usermod -aG docker deploy         # lets the deploy user run docker
+sudo mkdir -p /opt/pro-node-docker/secrets
+sudo chown -R deploy:deploy /opt/pro-node-docker
 
-# As the deploy user: database password (readable by the app uid 1000 and postgres uid 70)
-cd /opt/pro-node-docker
-openssl rand -base64 32 | tr -d '\n' > secrets/db_password.txt
-chmod 644 secrets/db_password.txt && chmod 755 secrets
+# Database password, readable by the app (uid 1000) and postgres (uid 70)
+sudo -u deploy sh -c "openssl rand -base64 32 | tr -d '\n' > /opt/pro-node-docker/secrets/db_password.txt"
+sudo chmod 644 /opt/pro-node-docker/secrets/db_password.txt
+sudo chmod 755 /opt/pro-node-docker/secrets
 ```
+
+On AWS EC2, allow inbound SSH (22) and the app port in the security group. SSH must be open to `0.0.0.0/0` because GitHub's runner IPs change; login is by key only. Attach an Elastic IP so `DEPLOY_HOST` stays the same.
 
 Optionally copy `deploy/production.env.example` to `/opt/pro-node-docker/.env` and adjust the port, DB name or proxy settings. Open the app port (default `3000`) in the firewall, or put a TLS reverse proxy in front and set `APP_BIND_ADDRESS=127.0.0.1`.
 
@@ -170,13 +171,18 @@ Optionally copy `deploy/production.env.example` to `/opt/pro-node-docker/.env` a
 
 ### 2. Create a deploy SSH key
 
-On your own machine:
+GitHub Actions gets its own key, separate from your EC2 `.pem` key. Key-only servers like EC2 reject `ssh-copy-id deploy@…` because the new user has no password, so install the key through your existing login. On your own machine:
 
 ```sh
 ssh-keygen -t ed25519 -N "" -C "github-deploy" -f deploy_key
-# Authorize the public key for the deploy user on the server:
-ssh-copy-id -i deploy_key.pub deploy@YOUR_SERVER_IP
-# Pin the server's host key (this is the DEPLOY_KNOWN_HOSTS value):
+
+# Authorize it for the deploy user, logging in with your EC2 key (ubuntu or ec2-user)
+cat deploy_key.pub | ssh -i my-ec2-key.pem ubuntu@YOUR_SERVER_IP "sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh && sudo tee -a /home/deploy/.ssh/authorized_keys > /dev/null && sudo chown deploy:deploy /home/deploy/.ssh/authorized_keys && sudo chmod 600 /home/deploy/.ssh/authorized_keys"
+
+# Check: should print Docker's container list
+ssh -i deploy_key deploy@YOUR_SERVER_IP docker ps
+
+# Pin the server's host key (this is the DEPLOY_KNOWN_HOSTS value)
 ssh-keyscan -p 22 YOUR_SERVER_IP
 ```
 
